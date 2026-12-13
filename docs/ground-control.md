@@ -2,6 +2,8 @@
 
 Ground Control installs signed StarPilot releases wirelessly from working AGNOS or from a recovery-enabled boot image. Installation erases userdata and may erase recordings. Keep independent USB recovery available. A device with no bootable environment still needs USB.
 
+See the [on-device menu and recovery choices](wireless-options.md) for the signed and GitHub flows.
+
 ## Build order
 
 1. Pin a reviewed Flash revision in the AGNOS build. The builder uses `ground_control.recovery.native` to prepare an ARM64 recovery ramdisk for the compiled kernel, then signs the boot image and verifies it against the AGNOS boot public key. Configure the same HTTPS release directory and Ed25519 public key for recovery and the installer. Keep the private release key outside both.
