@@ -2,7 +2,7 @@ name: Check recovery build
 
 on:
   push:
-    branches: [main, ground-control-wireless]
+    branches: [main]
   pull_request:
 
 jobs:
@@ -39,7 +39,6 @@ jobs:
 
   recovery-boot:
     runs-on: ubuntu-24.04-arm
-    # The QEMU scenarios alone took 14m40s on an Apple silicon workstation.
     timeout-minutes: 40
     permissions:
       contents: read
