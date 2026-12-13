@@ -101,8 +101,8 @@ class ReleaseTests(unittest.TestCase):
             return "".join(line[1:] + "\n" for line in lines[start:])
 
         current = settings("starpilot-settings.patch")
-        restore = ('"--property=ExecStopPost=-/bin/sh -c \'/usr/bin/systemctl reset-failed comma.service; '
-                   'exec /usr/bin/systemctl --no-block --job-mode=fail start comma.service\'",')
+        restore = ('"--property=ExecStopPost=-/bin/sh -c \'/usr/bin/systemctl reset-failed comma.service; "\n'
+                   '    "exec /usr/bin/systemctl --no-block --job-mode=fail start comma.service\'",')
         self.assertIn(restore, current)
         self.assertEqual(settings("starpilot-settings-testing.patch"), current)
         cases = {
