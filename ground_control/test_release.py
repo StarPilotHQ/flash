@@ -53,6 +53,45 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(opener.open.call_args_list, [call(primary, timeout=30), call(fallback, timeout=30)])
         self.assertEqual((descriptor["size"], descriptor["sha256"]), (len(compressed), sha(compressed)))
 
+    def test_native_boot_preserves_ota_archive_and_checks_release_identity(self):
+        raw = b"native recovery"
+        compressed = lzma.compress(raw, preset=1)
+        entry = {"url": "https://example.org/boot.xz", "has_ab": True, "sparse": False,
+                 "hash": sha(raw), "hash_raw": sha(raw), "size": len(raw)}
+        base = "https://example.org/ground-control"
+        with (
+            tempfile.TemporaryDirectory() as work,
+            patch("ground_control.publish.urllib.request.build_opener") as opener,
+            patch("ground_control.publish.verify_boot_signature") as signature,
+            patch("ground_control.publish.verify_recovery_tools") as tools,
+            patch("ground_control.publish.build_boot_image") as rebuild,
+        ):
+            directory = Path(work)
+            key = directory / "public"
+            key.write_bytes(b"key")
+            opener.return_value.open.side_effect = lambda *args, **kwargs: io.BytesIO(compressed)
+            archive = directory / f"boot-recovery-{sha(raw)}.xz"
+            signature.side_effect = ValueError("bad signature")
+            with self.assertRaisesRegex(ValueError, "bad signature"):
+                image_descriptor("boot", entry, directory, native_config=(key, base))
+            tools.assert_not_called()
+            signature.side_effect = None
+            tools.side_effect = ValueError("wrong endpoint")
+            with self.assertRaisesRegex(ValueError, "wrong endpoint"):
+                image_descriptor("boot", entry, directory, native_config=(key, base))
+            self.assertFalse(archive.exists())
+            tools.side_effect = None
+            image = image_descriptor("boot", entry, directory, native_config=(key, base))
+            tools.assert_called_with(directory / "image.raw", b"key", (base + "\n").encode())
+            self.assertEqual(archive.read_bytes(), compressed)
+            self.assertEqual(image["urls"], [f"{base}/files/{sha(compressed)}/boot.xz"])
+            rebuild.assert_not_called()
+
+    def test_native_boot_refuses_repacking_inputs(self):
+        with self.assertRaisesRegex(ValueError, "cannot replace"):
+            publish(None, None, "testing", None, None, None, native_recovery=True,
+                    ramdisk="ramdisk", boot_signing_key="key", ramdisk_address=0x86000000)
+
     def test_recovery_publication_requires_a_restoring_settings_handoff(self):
         patches = Path(__file__).with_name("integration")
 

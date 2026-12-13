@@ -19,12 +19,12 @@ from .release import (
     download, expand_image, git, https, materialize_checkout, require, tree_budget, verify_descriptor,
 )
 
-from .recovery.boot_image import BOOT_PARTITION_BYTES, build as build_boot_image, verify_boot_signature
+from .recovery.boot_image import BOOT_PARTITION_BYTES, build as build_boot_image, verify_boot_signature, verify_recovery_tools
 
 HARDWARE = "openpilot/common/hardware/comma"
 
 
-def image_descriptor(name, entry, directory):
+def image_descriptor(name, entry, directory, *, native_config=None):
     urls = [entry["url"], *entry.get("fallback_urls", [])]
     urls = [url.replace("https://www.dropbox.com/", "https://dl.dropboxusercontent.com/", 1)
             if url.startswith("https://www.dropbox.com/") else url for url in urls]
@@ -53,6 +53,14 @@ def image_descriptor(name, entry, directory):
                 "raw_sha256": entry["hash_raw"],
             }
             expand_image(archive, Image.parse(name, value), raw)
+            if native_config is not None:
+                require(name == "boot" and not value["sparse"], "Expected a raw AGNOS boot image")
+                public_key, base = native_config
+                verify_boot_signature(raw)
+                verify_recovery_tools(raw, public_key.read_bytes(), (base + "\n").encode())
+                # Keep the exact verified OTA archive. Never reconstruct or re-sign a native boot image.
+                archive.replace(directory / f"boot-recovery-{value['raw_sha256']}.xz")
+                value["urls"] = [f"{base}/files/{value['sha256']}/boot.xz"]
             return value
         except (OSError, EOFError, IncompleteRead, ValueError, lzma.LZMAError) as error:
             errors.append(str(error))
@@ -89,10 +97,11 @@ def recovery_boot(stock, directory, ramdisk, address, boot_key, artifact_base):
 
 
 def publish(repo, output, channel, artifact_base, signing_key, public_key, *, ramdisk=None,
-            boot_signing_key=None, ramdisk_address=None):
-    recovery = ramdisk is not None
-    require(recovery == (boot_signing_key is not None) == (ramdisk_address is not None),
+            boot_signing_key=None, ramdisk_address=None, native_recovery=False):
+    require((ramdisk is not None) == (boot_signing_key is not None) == (ramdisk_address is not None),
             "Recovery publication requires a ramdisk, boot signing key and load address")
+    require(not (native_recovery and ramdisk is not None), "Native recovery cannot replace or re-sign boot")
+    recovery = native_recovery or ramdisk is not None
     require(https(artifact_base) and "?" not in artifact_base, "Artifact base must be an HTTPS directory")
     require(git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true", "Use a fresh shallow clone")
     require(git(repo, "branch", "--show-current").strip().decode() == channel, "Checkout branch differs from channel")
@@ -176,6 +185,7 @@ def publish(repo, output, channel, artifact_base, signing_key, public_key, *, ra
         if installer is not None:
             descriptor["installer"] = installer
             stack = bundled_stack(binary)
+            require(not native_recovery or stack, "Native recovery requires a bundled Wi-Fi archive")
             if recovery and stack is not None:
                 descriptor["wifi_stack_sha256"] = hashlib.sha256(stack).hexdigest()
         image_cache = {}
@@ -188,8 +198,12 @@ def publish(repo, output, channel, artifact_base, signing_key, public_key, *, ra
             for entry in manifest:
                 key = json.dumps(entry, sort_keys=True)
                 if key not in image_cache:
-                    image_cache[key] = image_descriptor(entry["name"], entry, directory)
-                if recovery and entry["name"] == "boot":
+                    if native_recovery and entry["name"] == "boot":
+                        image_cache[key] = image_descriptor("boot", entry, directory,
+                                                            native_config=(public_key, artifact_base))
+                    else:
+                        image_cache[key] = image_descriptor(entry["name"], entry, directory)
+                if ramdisk is not None and entry["name"] == "boot":
                     if key not in boots:
                         boots[key] = recovery_boot(image_cache[key], directory, ramdisk, ramdisk_address,
                                                    boot_signing_key, artifact_base)
@@ -223,10 +237,13 @@ if __name__ == "__main__":
     parser.add_argument("--artifact-base", required=True)
     parser.add_argument("--signing-key", required=True, type=Path)
     parser.add_argument("--public-key", required=True, type=Path)
+    parser.add_argument("--native-recovery", action="store_true",
+                        help="Verify and reuse the signed recovery boot image from the StarPilot AGNOS manifests")
     parser.add_argument("--ramdisk", type=Path)
     parser.add_argument("--ramdisk-address", type=lambda value: int(value, 0))
     parser.add_argument("--boot-signing-key", type=Path)
     arguments = parser.parse_args()
     publish(arguments.repo, arguments.output, arguments.channel, arguments.artifact_base,
             arguments.signing_key, arguments.public_key, ramdisk=arguments.ramdisk,
-            boot_signing_key=arguments.boot_signing_key, ramdisk_address=arguments.ramdisk_address)
+            boot_signing_key=arguments.boot_signing_key, ramdisk_address=arguments.ramdisk_address,
+            native_recovery=arguments.native_recovery)

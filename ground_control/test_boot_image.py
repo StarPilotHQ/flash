@@ -6,13 +6,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from .recovery import boot_image, modem
+from .recovery import boot_image, modem, native
 from .recovery.boot_image import HEADER, KEEP_INITRAMFS, SIGNATURE_BYTES, SKIP_INITRAMFS, align
 
 PAGE = 4096
 
 
 class BootImageTests(unittest.TestCase):
+    def test_native_kernel_accepts_a_single_unmodified_parameter(self):
+        kernel = b"kernel" + SKIP_INITRAMFS + b"dtb"
+        self.assertEqual(native.recovery_kernel(kernel), b"kernel" + KEEP_INITRAMFS + b"dtb")
+        for invalid in (kernel * 2, b"missing", native.recovery_kernel(kernel)):
+            with self.assertRaisesRegex(ValueError, "one skip_initramfs"):
+                native.recovery_kernel(invalid)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
