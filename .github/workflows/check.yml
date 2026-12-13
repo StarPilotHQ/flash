@@ -2,7 +2,7 @@ name: Check recovery build
 
 on:
   push:
-    branches: [main]
+    branches: [main, ground-control-wireless]
   pull_request:
 
 jobs:
@@ -18,3 +18,45 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test
       - run: bun run build
+      - run: python3 -m unittest discover -s ground_control -t .
+
+  installer-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t ground-control-builder -f ground_control/recovery/Dockerfile .
+      - name: Test the installer against ARM64 display headers
+        run: |
+          docker run --rm --network none -v "$PWD:/workspace:ro" ground-control-builder \
+            python3 -B -m unittest discover -s ground_control -t .
+      - name: Test the StarPilot Settings handoff under systemd
+        run: |
+          docker build -t ground-control-settings-test -f ground_control/integration/Dockerfile.settings-test .
+          python3 -B ground_control/integration/check_settings_handoff.py
+
+  recovery-boot:
+    runs-on: ubuntu-24.04-arm
+    # The QEMU scenarios alone took 14m40s on an Apple silicon workstation.
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t ground-control-builder -f ground_control/recovery/Dockerfile .
+      - run: docker build -t ground-control-boot-test -f ground_control/recovery/Dockerfile.boot-test .
+      - name: Test recovery and installed trial boot
+        run: |
+          fixtures="$(mktemp -d)"
+          curl --fail --silent --show-error --max-time 30 \
+            https://raw.githubusercontent.com/StarPilotHQ/agnos-builder/5b193a45b93a1587517b08ade4a3e915121ed3e0/userspace/root/usr/sbin/abctl \
+            -o "$fixtures/abctl"
+          docker run --rm --network none -v "$PWD:/workspace:ro" -v "$fixtures:/fixtures:ro" \
+            --entrypoint python3 ground-control-boot-test \
+            -m ground_control.recovery.check_slot_tool /fixtures/abctl
+          docker run --rm --network none -v "$PWD:/workspace:ro" -v "$fixtures:/out" \
+            ground-control-builder python3 -m ground_control.recovery.boot_test_inputs /out --abctl /out/abctl
+          docker run --rm --network none -v "$PWD:/workspace:ro" -v "$fixtures:/fixtures:ro" \
+            ground-control-boot-test --runtime-bundle /fixtures/bundle --release-bundle /fixtures/release

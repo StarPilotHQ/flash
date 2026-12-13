@@ -1,0 +1,156 @@
+#!/bin/busybox sh
+# Early entry before the normal root or userdata is required.
+set -eu
+PATH=/bin
+export PATH
+
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+if [ -c /dev/console ]; then
+  exec 0</dev/console 1>/dev/console 2>&1
+fi
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=0755 tmpfs /run
+mkdir /run/ground-control-data /run/ground-control-cache
+
+partition() {
+  for metadata in /sys/class/block/*/uevent; do
+    if grep -Fxq "PARTNAME=$1" "$metadata"; then
+      device="$(sed -n 's/^DEVNAME=//p' "$metadata")"
+      printf '/dev/%s\n' "$device"
+    fi
+  done
+}
+
+# Five taps while the device starts open recovery. An untouched screen costs a normal boot half a second.
+# Once it has been touched, wait up to $1 tenths of a second for the rest. With 0, only look.
+recovery_taps() {
+  waited=0
+  while :; do
+    most=
+    for counter in /sys/class/input/input*/device/touch_count; do
+      [ -r "$counter" ] || continue
+      count="$(cat "$counter" 2>/dev/null)" || continue
+      case "$count" in
+        ""|*[!0-9]*) continue ;;
+      esac
+      if [ "$count" -ge 5 ]; then return 0; fi
+      if [ -z "$most" ] || [ "$count" -gt "$most" ]; then most="$count"; fi
+    done
+    [ -n "$most" ] || return 1
+    limit="$1"
+    if [ "$most" -eq 0 ] && [ "$limit" -gt 5 ]; then limit=5; fi
+    [ "$waited" -lt "$limit" ] || return 1
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+}
+
+normal_root_ready() {
+  for mountpoint in dev proc sys run; do
+    [ -d "/newroot/$mountpoint" ] && [ ! -L "/newroot/$mountpoint" ] || return 1
+  done
+  chroot /newroot /bin/sh -c 'test -x /sbin/init'
+}
+
+handoff() {
+  moved=
+  for mountpoint in dev proc sys run; do
+    if ! mount --move "/$mountpoint" "/newroot/$mountpoint"; then
+      for previous in $moved; do
+        if ! mount --move "/newroot/$previous" "/$previous"; then
+          printf 'Ground Control could not restore /%s after a failed root handoff\n' "$previous"
+          return 1
+        fi
+      done
+      return 1
+    fi
+    moved="$mountpoint $moved"
+  done
+  exec switch_root /newroot /sbin/init
+}
+
+root=
+slot=
+recovery=
+for arg in $(cat /proc/cmdline); do
+  case "$arg" in
+    root=/dev/*) root="${arg#root=}" ;;
+    androidboot.slot_suffix=_a|androidboot.slot_suffix=_b) slot="${arg##*_}" ;;
+    ground_control.recovery=1) recovery=requested ;;
+  esac
+done
+
+if [ -z "$recovery" ] && [ -n "$root" ] && [ -n "$slot" ]; then
+  system=
+  userdata=
+  cache=
+  for attempt in $(seq 1 15); do
+    system="$(partition "system_$slot")"
+    userdata="$(partition userdata)"
+    cache="$(partition cache)"
+    if recovery_taps 0; then
+      recovery=requested
+      break
+    fi
+    if [ "$system" = "$root" ] && [ -b "$system" ] && [ -b "$userdata" ] && [ -b "$cache" ]; then break; fi
+    sleep 1
+  done
+
+  if recovery_taps 0; then recovery=requested; fi
+
+  # Replay the cache journal so an interrupted install cannot hide its committed marker.
+  if [ -z "$recovery" ]; then
+    if [ -b "$cache" ] && mount -t ext4 -o ro,nosuid,nodev,noexec "$cache" /run/ground-control-cache; then
+      state=/run/ground-control-cache/ground-control
+      pending="$state/pending"
+      if [ -L "$state" ] || { [ -e "$state" ] && [ ! -d "$state" ]; }; then
+        recovery=cache-unavailable
+      elif [ -e "$pending" ] || [ -L "$pending" ]; then
+        if [ -L "$pending" ] || [ ! -f "$pending" ]; then
+          recovery=cache-unavailable
+        elif printf 'trial-%s\n' "$slot" | cmp -s - "$pending" ||
+             printf 'trial-%s\nintent\n' "$slot" | cmp -s - "$pending"; then
+          : # The selected target may boot on either side of the activation commit.
+        elif printf 'prepare\n' | cmp -s - "$pending" ||
+             printf 'trial-a\n' | cmp -s - "$pending" || printf 'trial-b\n' | cmp -s - "$pending" ||
+             printf 'trial-a\nintent\n' | cmp -s - "$pending" || printf 'trial-b\nintent\n' | cmp -s - "$pending"; then
+          recovery=interrupted-install
+        else
+          recovery=cache-unavailable
+        fi
+      fi
+      umount /run/ground-control-cache || recovery=cache-unavailable
+    else
+      recovery=cache-unavailable
+    fi
+  fi
+
+  if [ -b "$userdata" ] && mount -t ext4 -o ro,noload "$userdata" /run/ground-control-data; then
+    if [ -z "$recovery" ] && [ -f /run/ground-control-data/.ground-control-recovery/pending ]; then
+      recovery=interrupted-install
+    fi
+    umount /run/ground-control-data
+  elif [ "$recovery" = interrupted-install ]; then
+    # AGNOS offers its own reset for unreadable userdata. Stay only when an unfinished install caused it.
+    recovery=userdata-unavailable
+  fi
+
+  if [ -z "$recovery" ] && [ "$system" = "$root" ]; then
+    # Even a read-only ext4 system mount can replay the journal. Wait for
+    # the startup gesture before attempting the normal AGNOS mount.
+    if recovery_taps 40; then
+      recovery=requested
+    elif mount -t ext4 -o ro "$system" /newroot; then
+      if normal_root_ready; then
+        handoff || true
+      fi
+      if ! umount /newroot; then
+        printf 'Ground Control could not unmount the failed system root\n'
+      fi
+    fi
+  fi
+fi
+
+exec /recovery/start "${recovery:-normal-root-unavailable}"
