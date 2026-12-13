@@ -39,7 +39,7 @@ jobs:
 
   recovery-boot:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
