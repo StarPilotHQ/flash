@@ -2,6 +2,8 @@
 
 Browser recovery for AGNOS-compatible comma devices. It uses the pinned [comma USB programmer](https://github.com/commaai/flash) and the current AGNOS version and hardware manifests from the selected StarPilot branch. The @commaai/qdl library is MIT licensed.
 
+To test the live AGNOS downloads on a running comma over SSH, use the [download-only checker](docs/agnos-download-check.md). It verifies all seven images in memory and leaves the device running.
+
 ```sh
 bun install --frozen-lockfile
 bun test
@@ -20,3 +22,5 @@ AGNOS recovery is available for comma 3, comma 3X, and current AGNOS models. Old
 Use the small **Other** checkbox beneath Branch to install a public GitHub fork. Enter the owner of its `openpilot` repository (renamed repositories work if GitHub retains the redirect) and an exact branch name. The browser resolves the AGNOS manifest and stages Git objects for the branch and its pinned public GitHub submodules. This clean-install path supports up to 1 GiB of Git pack data. Separate downloads such as Git LFS objects are outside that bundle. AGNOS flashing requires a boot chain compatible with the connected hardware.
 
 The expandable connection guide uses the device photos, port diagrams, and Zadig screenshots from [comma.ai’s flashing guide source](https://github.com/commaai/flash/tree/d604aa7490be4bc2bc53da128bd05dd597427cd5/src/assets).
+
+See [Ground Control release integration](docs/ground-control.md) for native AGNOS recovery builds and qualification.
